@@ -1,0 +1,39 @@
+# Contoh Dockerfile Node/pnpm untuk BuildKit (bawaan template CI). Store pnpm
+# disimpan di cache BuildKit milik server, dan image akhir hanya berisi dependensi
+# produksi. Sesuaikan versi, perintah build, dan folder keluaran.
+ARG NODE_VERSION=22
+
+FROM node:${NODE_VERSION}-alpine AS build
+RUN npm install -g pnpm@10.34.9
+WORKDIR /app
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* .npmrc* ./
+
+# Dependensi git privat: tambahkan `apk add git`, lalu pada langkah ini
+#   --mount=type=secret,id=gitlab_token
+# dan atur `git config --global url."https://gitlab-ci-token:$(cat /run/secrets/gitlab_token)@<host>".insteadOf "https://<host>"`
+# di langkah yang sama. Hapus /root/.gitconfig sebelum langkah selesai supaya
+# token tidak tersimpan di layer. Jangan memakai ARG untuk token.
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+COPY . .
+RUN pnpm run build
+
+# Buang dependensi dev. Pastikan aplikasi tidak membutuhkannya saat runtime: uji
+# memuat modul server di langkah ini, supaya kekurangan dependensi menggagalkan
+# build, bukan pod di cluster. `--ignore-scripts` wajib: `pnpm prune` menjalankan
+# skrip `prepare` proyek (mis. husky) yang sudah tidak ada setelah dev dibuang.
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    HUSKY=0 pnpm prune --prod --ignore-scripts
+
+FROM node:${NODE_VERSION}-alpine
+ENV NODE_ENV=production PORT=3000
+WORKDIR /app
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/node_modules ./node_modules
+
+# UID numerik, dibutuhkan runAsNonRoot di k8s/hardening.
+USER 10001:10001
+EXPOSE 3000
+CMD ["node", "dist/server.js"]

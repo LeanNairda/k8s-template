@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Staging: high-availability, tanpa hardening.
+namespace: my-prefix-staging
+
+resources:
+  - ../base
+  - namespace.yaml
+
+components:
+  - ../ha
+
+images:
+  - name: my-service
+    newName: my-service
+    newTag: set-by-ci
+
+patches:
+  - target:
+      kind: Service
+      name: my-service
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: LoadBalancer
+      - op: replace
+        path: /spec/ports/0/port
+        value: __STAGING_PORT__

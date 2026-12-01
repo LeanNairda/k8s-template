@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Development: lite, 1 replica, tanpa HPA/PDB.
+namespace: my-prefix-dev
+
+resources:
+  - ../base
+  - namespace.yaml
+
+# newName dan newTag diisi CI saat deploy.
+images:
+  - name: my-service
+    newName: my-service
+    newTag: set-by-ci
+
+patches:
+  # Server dev biasanya hampir penuh (requests CPU): pod tambahan (maxSurge) tidak
+  # dapat jadwal. Ganti pod lama dulu; ada jeda singkat. Hapus patch ini bila
+  # node punya sisa CPU dan Anda ingin tanpa jeda.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: my-service
+      spec:
+        strategy:
+          rollingUpdate:
+            maxUnavailable: 1
+            maxSurge: 0
+  # Cek port bebas: sh cek-port.sh __DEV_PORT__
+  - target:
+      kind: Service
+      name: my-service
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: LoadBalancer
+      - op: replace
+        path: /spec/ports/0/port
+        value: __DEV_PORT__

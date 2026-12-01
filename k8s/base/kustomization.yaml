@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+# includeSelectors: false agar selector Deployment (immutable) tidak berubah.
+labels:
+  - pairs:
+      app.kubernetes.io/name: my-service
+      app.kubernetes.io/part-of: my-prefix
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+    includeTemplates: true

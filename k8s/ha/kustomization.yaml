@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Untuk staging dan production.
+resources:
+  - hpa.yaml
+  - pdb.yaml
+
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: my-service
+      spec:
+        replicas: 2
+        revisionHistoryLimit: 5
+        minReadySeconds: 10
+        template:
+          spec:
+            terminationGracePeriodSeconds: 45
+            # ScheduleAnyway: tetap jalan di cluster satu node.
+            topologySpreadConstraints:
+              - maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: ScheduleAnyway
+                labelSelector:
+                  matchLabels:
+                    app: my-service
+            affinity:
+              podAntiAffinity:
+                preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    podAffinityTerm:
+                      topologyKey: kubernetes.io/hostname
+                      labelSelector:
+                        matchLabels:
+                          app: my-service
+            # Node mati: pod dipindah setelah 60 detik (bawaan 300).
+            tolerations:
+              - key: node.kubernetes.io/unreachable
+                operator: Exists
+                effect: NoExecute
+                tolerationSeconds: 60
+              - key: node.kubernetes.io/not-ready
+                operator: Exists
+                effect: NoExecute
+                tolerationSeconds: 60
+            containers:
+              - name: my-service
+                # Beri waktu pod keluar dari Service sebelum SIGTERM (Kubernetes >= 1.30).
+                lifecycle:
+                  preStop:
+                    sleep:
+                      seconds: 10
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 128Mi
+                  limits:
+                    cpu: 500m
+                    memory: 512Mi

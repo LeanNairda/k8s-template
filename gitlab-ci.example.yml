@@ -1,0 +1,119 @@
+# Salin menjadi .gitlab-ci.yml (init.sh melakukannya otomatis).
+# Alur branch: main -> development -> production. Tag image = commit SHA.
+#
+# Yang biasanya diubah: variabel di bawah, tag runner, dan path probe/port di k8s/.
+# IMAGE_REPO kosong = image diimpor langsung ke k3s di server runner.
+# Isi IMAGE_REPO (mis. $CI_REGISTRY_IMAGE) bila Container Registry sudah aktif;
+# untuk pull isi juga REGISTRY_PULL_USER dan REGISTRY_PULL_TOKEN (deploy token).
+# Bila aplikasi membaca konfigurasi dari Secret berasal dari file di server, isi
+# SECRET_NAME dan SECRET_FILE (mis. /opt/<app>/development/config.json).
+#
+# Build memakai BuildKit (DOCKER_BUILDKIT=1) supaya cache mount di Dockerfile
+# berfungsi. Dependensi privat membutuhkan token saat build: kirim sebagai build
+# secret, jangan ARG (ARG tersimpan di riwayat image). Pada job deploy:
+#   DOCKER_BUILD_ARGS: "--progress=plain --secret id=gitlab_token,src=/tmp/gitlab-token-${CI_JOB_ID}"
+#   before_script:  - (umask 077; printf '%s' "$GITLAB_TOKEN" > "/tmp/gitlab-token-$CI_JOB_ID")
+#   after_script:   - rm -f "/tmp/gitlab-token-$CI_JOB_ID"
+# Cache BuildKit bertambah terus; bersihkan berkala di server runner:
+#   docker builder prune --keep-storage 5GB
+
+stages:
+  - deploy
+
+variables:
+  APP_NAME: my-service
+  DOCKERFILE: Dockerfile
+  DOCKER_BUILD_ARGS: "--progress=plain"
+  # IMAGE_REPO: $CI_REGISTRY_IMAGE
+
+.k8s-deploy:
+  stage: deploy
+  script:
+    - |
+      set -euo pipefail
+
+      DOCKERFILE="${DOCKERFILE:-Dockerfile}"
+      DOCKER_BUILD_ARGS="${DOCKER_BUILD_ARGS:-}"
+      IMAGE_REPO="${IMAGE_REPO:-}"
+      ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-300s}"
+      KEEP_IMAGES="${KEEP_IMAGES:-3}"
+
+      OVERLAY="k8s/$ENV"
+      TAG="$CI_COMMIT_SHORT_SHA"
+      REPO="${IMAGE_REPO:-$APP_NAME}"
+      IMAGE="$REPO:$TAG"
+      if [ -n "$IMAGE_REPO" ]; then echo "Mode: registry ($IMAGE)"; else echo "Mode: lokal ($IMAGE)"; fi
+
+      # Build
+      # shellcheck disable=SC2086
+      sudo env DOCKER_BUILDKIT="${DOCKER_BUILDKIT:-1}" docker build -f "$DOCKERFILE" $DOCKER_BUILD_ARGS -t "$IMAGE" .
+
+      # Kirim ke cluster
+      if [ -n "$IMAGE_REPO" ]; then
+        echo "$CI_REGISTRY_PASSWORD" | sudo docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+        sudo docker push "$IMAGE"
+      else
+        sudo docker save "$IMAGE" -o "/tmp/$APP_NAME-$TAG.tar"
+        sudo k3s ctr images import "/tmp/$APP_NAME-$TAG.tar"
+        sudo rm -f "/tmp/$APP_NAME-$TAG.tar"
+      fi
+
+      # Namespace dulu, lalu secret konfigurasi (opsional) dan secret penarik image
+      sudo kubectl apply -f "$OVERLAY/namespace.yaml"
+      if [ -n "${SECRET_NAME:-}" ] && [ -n "${SECRET_FILE:-}" ]; then
+        sudo kubectl create secret generic "$SECRET_NAME" --from-file="$SECRET_FILE" \
+          --namespace="$NAMESPACE" --dry-run=client -o yaml | sudo kubectl apply -f -
+      fi
+      if [ -n "$IMAGE_REPO" ] && [ -n "${REGISTRY_PULL_USER:-}" ] && [ -n "${REGISTRY_PULL_TOKEN:-}" ]; then
+        sudo kubectl create secret docker-registry regcred -n "$NAMESPACE" \
+          --docker-server="$CI_REGISTRY" \
+          --docker-username="$REGISTRY_PULL_USER" \
+          --docker-password="$REGISTRY_PULL_TOKEN" \
+          --dry-run=client -o yaml | sudo kubectl apply -f -
+        sudo kubectl patch serviceaccount default -n "$NAMESPACE" \
+          -p '{"imagePullSecrets":[{"name":"regcred"}]}'
+      fi
+
+      # Isi tag ke overlay, lalu apply
+      sed -i "s|newName: .*|newName: $REPO|; s|newTag: .*|newTag: \"$TAG\"|" "$OVERLAY/kustomization.yaml"
+      sudo kubectl apply -k "$OVERLAY"
+      sudo kubectl annotate deployment/"$APP_NAME" -n "$NAMESPACE" \
+        kubernetes.io/change-cause="$CI_COMMIT_SHORT_SHA $CI_PIPELINE_URL" --overwrite
+
+      # Tunggu rollout; bila gagal, rollback dan gagalkan job
+      if ! sudo kubectl rollout status deployment/"$APP_NAME" -n "$NAMESPACE" --timeout="$ROLLOUT_TIMEOUT"; then
+        echo "Rollout gagal, rollback ke revisi sebelumnya" >&2
+        sudo kubectl get pods -n "$NAMESPACE" -l app="$APP_NAME" -o wide || true
+        sudo kubectl get events -n "$NAMESPACE" --sort-by=.lastTimestamp | tail -n 15 || true
+        sudo kubectl rollout undo deployment/"$APP_NAME" -n "$NAMESPACE" || true
+        sudo kubectl rollout status deployment/"$APP_NAME" -n "$NAMESPACE" --timeout=120s || true
+        exit 1
+      fi
+
+      # Simpan KEEP_IMAGES image terakhir agar rollback tetap mungkin.
+      # Jangan jalankan `k3s crictl rmi --prune`: itu menghapus image rollback.
+      sudo docker images "$REPO" --format '{{.Tag}}' | tail -n +"$((KEEP_IMAGES + 1))" | while read -r old; do
+        sudo docker rmi "$REPO:$old" || true
+      done
+
+deploy-development:
+  extends: .k8s-deploy
+  tags: [inspira-shell]
+  variables:
+    NAMESPACE: my-prefix-dev
+    ENV: development
+  environment:
+    name: development
+  only:
+    - development
+
+deploy-production:
+  extends: .k8s-deploy
+  tags: [inspira-production-shell]
+  variables:
+    NAMESPACE: my-prefix-prod
+    ENV: production
+  environment:
+    name: production
+  only:
+    - production
