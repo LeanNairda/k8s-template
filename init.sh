@@ -3,7 +3,7 @@
 #
 #   sh init.sh <repo-aplikasi> <nama-app> <prefix> <port-container> <port-dev> <port-staging> <port-prod>
 #
-# Contoh: sh init.sh ../inspira-be ms-inspira-be inspira 8080 8083 8085 8086
+# Contoh: sh init.sh ../my-app my-app my-project 8080 8085 8086 8087
 # Namespace menjadi <prefix>-dev, <prefix>-staging, <prefix>-prod.
 # Cek port bebas dulu: sh cek-port.sh 8085 8086
 set -eu

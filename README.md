@@ -1,71 +1,91 @@
 # k8s-template
 
-Template deploy Kubernetes (k3s) + GitLab CI untuk layanan baru. Tag image =
-commit SHA, rolling update tanpa downtime, rollback otomatis. Development lite,
-production diperkuat.
+Template deployment Kubernetes (Kustomize) dan GitLab CI untuk layanan baru. Mendukung tag image berbasis commit SHA, rolling update tanpa downtime, rollback otomatis, serta pemisahan konfigurasi untuk lingkungan `development`, `staging`, dan `production`.
 
-> Terbukti baru di development Inspira. Baca **Status** di bawah sebelum dipakai
-> di proyek lain, dan mulai dari development.
+> Mulai pengujian dari lingkungan `development` terlebih dahulu, lalu lanjutkan ke `staging` dan `production` setelah aplikasi serta probe berjalan stabil.
 
-## Isi
+## Struktur Direktori
 
+```text
+k8s/
+├── base/           # Deployment dan Service dasar (ClusterIP)
+├── ha/             # Komponen high-availability (HPA, PDB, anti-affinity, preStop)
+├── hardening/      # Komponen keamanan (non-root, read-only root filesystem)
+├── development/    # Overlay development (1 replica, lite)
+├── staging/        # Overlay staging (base + ha)
+└── production/     # Overlay production (base + ha + hardening)
+Dockerfile.go       # Contoh Dockerfile Go dengan BuildKit cache
+Dockerfile.node     # Contoh Dockerfile Node.js/pnpm dengan BuildKit cache
+gitlab-ci.example.yml  # Contoh pipeline deploy GitLab CI
+init.sh             # Skrip inisialisasi manifest k8s/ & .gitlab-ci.yml ke repo aplikasi
+cek-port.sh         # Skrip bantu cek port bebas di server k3s/Docker
+PANDUAN.md          # Penjelasan alur end-to-end, rolling update, BuildKit, dan checklist
 ```
-k8s/                   semua manifest Kubernetes
-Dockerfile.go          contoh Dockerfile Go
-Dockerfile.node        contoh Dockerfile Node
-gitlab-ci.example.yml  pipeline deploy siap pakai
-init.sh                menyiapkan layanan baru
-cek-port.sh            cek port bebas di server
-PANDUAN.md             cara kerja (diagram end-to-end), aturan, checklist
-```
 
-Untuk gambaran menyeluruh dari push sampai berjalan, lihat bagian **Alur
-end-to-end** di `PANDUAN.md` (diagram tampil otomatis di GitLab).
+Untuk gambaran alur kerja lengkap dari `git push` hingga pod berjalan, lihat bagian **Alur end-to-end** di [PANDUAN.md](PANDUAN.md).
 
-## Layanan baru
+## Cara Penggunaan
 
-1. Cek port di server: `sh cek-port.sh 8085 8086 8087`
-2. Siapkan repo aplikasi:
-   ```sh
-   sh init.sh ../repo-aplikasi ms-contoh contoh 8080 8085 8086 8087
-   #          repo             nama-app  prefix port  dev  stg  prod
-   ```
-   Hasilnya `k8s/` dan `.gitlab-ci.yml` di repo aplikasi.
-3. Salin `Dockerfile.go` atau `Dockerfile.node` ke `Dockerfile` di repo aplikasi.
-4. Cek path probe di `k8s/base/deployment.yaml` dan tag runner di `.gitlab-ci.yml`.
-5. Push ke `development`; setelah sehat, `production`.
+### 1. (Opsional) Cek port bebas di server
 
-## Uji (di server k3s)
+Jika cluster belum menggunakan Ingress controller dan masih memakai Service `LoadBalancer` dengan port tetap, pastikan port yang akan dipakai belum bentrok:
 
 ```sh
-sudo k3s kubectl kustomize k8s/production
-sudo k3s kubectl apply -k k8s/development --dry-run=server
-grep -rnE "my-service|my-prefix|__[A-Z_]+__" k8s/ .gitlab-ci.yml   # harus kosong
+sh cek-port.sh 8085 8086 8087
 ```
 
-## Status
+### 2. Inisialisasi ke repo aplikasi
 
-**Terbukti** (Inspira BE dan FE, development): base dan overlay development, tag
-commit SHA, mode image lokal, probe, Secret config, rollout dengan rollback
-otomatis.
+Jalankan `init.sh` untuk menyalin folder `k8s/` dan `gitlab-ci.example.yml` (sebagai `.gitlab-ci.yml`) sekaligus mengisi placeholder aplikasi, prefix namespace, dan port:
 
-**Belum terbukti:**
-- Staging dan production (HPA, PDB, topologySpread, hardening non-root dan
-  filesystem read-only). Hardening bisa merusak aplikasi yang menulis ke disk.
-- `init.sh` dari nol pada proyek baru, serta render dan dry-run di atas.
-- Percepatan build BuildKit: belum ada perbandingan waktu dua deploy berurutan.
+```sh
+sh init.sh ../my-app my-app my-project 8080 8085 8086 8087
+#          <repo>    <app>  <prefix>   <cport> <dev> <stg> <prod>
+```
 
-**Celah yang masih ada:** tanpa registry (rollback bergantung pada image di
-node), Secret hanya base64, tanpa backup, metrik, dan alert bawaan, SIGTERM harus
-ditangani aplikasi, satu node (tidak tahan matinya server).
+Perintah tersebut akan membuat:
+- `<repo>/k8s/` dengan namespace `<prefix>-dev`, `<prefix>-staging`, dan `<prefix>-prod`
+- `<repo>/.gitlab-ci.yml` (tidak menimpa jika file sudah ada)
 
-## Sebelum dipakai di proyek lain
+### 3. Siapkan Dockerfile
 
-1. Cek kapasitas node: `sudo k3s kubectl describe node | grep -A8 'Allocated resources'`.
-   Di siupdev requests CPU sudah sekitar 96%; pod baru bisa `Pending` dengan
-   `Insufficient cpu`.
-2. Cek aplikasi: path probe, SIGTERM, migrasi kompatibel mundur, lokasi config.
-3. Jalankan `cek-port.sh` dan `init.sh`, lalu render dan dry-run (bagian Uji).
-4. Mulai dari development saja; staging dan production setelah development sehat.
-5. `PANDUAN.md` memuat bagian khusus siupdev dan Inspira (runner, tabel port,
-   contoh waktu build). Sesuaikan untuk server atau proyek lain.
+Salin `Dockerfile.go` atau `Dockerfile.node` ke `<repo>/Dockerfile`, lalu sesuaikan versi runtime, perintah build, dan `EXPOSE` port bila perlu.
+
+### 4. Sesuaikan konfigurasi aplikasi dan CI
+
+Di repo aplikasi, periksa dan sesuaikan hal berikut:
+- **Health probe** di `k8s/base/deployment.yaml` (`/health/livez` dan `/health/readyz`).
+- **Tag GitLab Runner** di `.gitlab-ci.yml` (`your-dev-runner` dan `your-prod-runner`).
+- **Container Registry** (opsional): isi variabel `IMAGE_REPO` (misalnya `$CI_REGISTRY_IMAGE` atau `your-registry/my-app`) di `.gitlab-ci.yml` bila ingin push/pull lewat registry; jika dikosongkan, pipeline memakai mode impor image lokal (`docker save` + `k3s ctr images import`).
+- **Secret konfigurasi** (opsional): atur variabel CI `SECRET_NAME` dan `SECRET_FILE` bila aplikasi membaca file konfigurasi dari Secret Kubernetes.
+
+### 5. Validasi manifest sebelum deploy
+
+Jalankan pemeriksaan lokal/cluster untuk memastikan seluruh placeholder telah terganti dan manifest valid:
+
+```sh
+grep -rnE "my-service|my-prefix|__[A-Z_]+__" k8s/ .gitlab-ci.yml   # harus kosong
+kubectl kustomize k8s/production
+kubectl apply -k k8s/development --dry-run=server
+```
+
+### 6. Deploy
+
+Push perubahan ke branch `development` untuk memicu deploy ke lingkungan `development`, lalu ke branch `production` setelah siap.
+
+## Ringkasan Lingkungan
+
+| Fitur | `development` | `staging` | `production` |
+|---|---|---|---|
+| Komposisi | `base` | `base` + `ha` | `base` + `ha` + `hardening` |
+| Replica | 1 | 2 | 2 (HPA 2–6) |
+| HPA, PDB, spread, `preStop` | – | ✅ | ✅ |
+| Non-root & read-only rootfs | – | – | ✅ |
+
+## Prasyarat Aplikasi & Catatan
+
+- **Penanganan `SIGTERM`**: aplikasi harus berhenti menerima koneksi baru dan menyelesaikan request yang sedang berjalan sebelum grace period berakhir (30 detik di development, 45 detik di staging/production).
+- **Hardening di production**: overlay `production` mengaktifkan `runAsNonRoot: true` dan `readOnlyRootFilesystem: true` (hanya `/tmp` yang writable lewat `emptyDir`). Pastikan Dockerfile memakai `USER` numerik non-root dan aplikasi tidak menulis ke direktori lain tanpa volume tambahan.
+- **Kapasitas node**: periksa alokasi resource node (`kubectl describe node`) sebelum menambah layanan baru agar pod tidak tertahan dengan status `Pending` (`Insufficient cpu`/`memory`).
+- **Manajemen Secret**: Secret bawaan Kubernetes hanya di-encode base64; batasi akses RBAC atau gunakan solusi eksternal seperti Sealed Secrets, External Secrets, atau Vault untuk lingkungan production.
+- **Kebutuhan cluster multi-node & observabilitas**: konfigurasi single-node tidak melindungi dari kegagalan node; tambahkan backup database, logging terpusat, metrik, alert, serta Ingress controller sesuai kebutuhan infrastruktur Anda.

@@ -98,7 +98,7 @@ variables:
 
 deploy-development:
   extends: .k8s-deploy
-  tags: [inspira-shell]
+  tags: [your-dev-runner] # Sesuaikan dengan tag GitLab Runner Anda
   variables:
     NAMESPACE: my-prefix-dev
     ENV: development
@@ -109,7 +109,7 @@ deploy-development:
 
 deploy-production:
   extends: .k8s-deploy
-  tags: [inspira-production-shell]
+  tags: [your-prod-runner] # Sesuaikan dengan tag GitLab Runner Anda
   variables:
     NAMESPACE: my-prefix-prod
     ENV: production

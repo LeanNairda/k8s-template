@@ -9,7 +9,7 @@ Diagram Mermaid ini tampil otomatis di GitLab.
 ```mermaid
 flowchart TD
     A["Developer push ke branch development"] --> B["GitLab membuat pipeline"]
-    B --> C["Runner inspira-shell di server siupdev"]
+    B --> C["GitLab Runner (shell) di server target"]
     C --> D["Build image dengan BuildKit<br/>tag = commit SHA, cache Go dan pnpm"]
     D --> E{"IMAGE_REPO terisi?"}
     E -- "tidak (mode lokal)" --> F["docker save lalu impor ke k3s"]
@@ -28,7 +28,7 @@ Siapa melakukan apa:
 |---|---|
 | Developer | Push kode. Memastikan SIGTERM, probe, dan migrasi aman |
 | GitLab | Menjalankan pipeline sesuai branch |
-| Runner (siupdev) | Build, kirim image, `kubectl apply -k`, menunggu rollout, rollback |
+| GitLab Runner | Build, kirim image, `kubectl apply -k`, menunggu rollout, rollback |
 | Kubernetes (k3s) | Menjalankan pod, rolling update, dan menjaganya hidup |
 
 ### 2. Saat berjalan
@@ -37,7 +37,7 @@ Siapa melakukan apa:
 flowchart LR
     U["Pengguna"] --> P["Proxy domain (infra)"]
     P --> S
-    subgraph K["Cluster k3s (node siupdev)"]
+    subgraph K["Cluster Kubernetes / k3s"]
         S["Service LoadBalancer"] --> D1["Pod 1"]
         S --> D2["Pod 2 (staging dan production)"]
         DEP["Deployment: jaga jumlah pod"] --> D1
@@ -125,8 +125,7 @@ Image versi lama harus masih ada di node. Jangan jalankan `k3s crictl rmi --prun
 
 CI memakai BuildKit (`DOCKER_BUILDKIT=1`). Builder lama menyimpan satu layer per
 instruksi dan tidak punya cache kompilasi, sehingga build kecil pun memakan
-menit. Pada Inspira (node 2 CPU yang dibagi banyak proyek), build lama: backend
-5:27 (89% kompilasi Go), frontend 5:01 (±68% overhead builder dan penyalinan
+menit—terutama pada node dengan kapasitas CPU terbatas yang dibagi banyak proyek (misalnya kompilasi Go atau penyalinan
 `node_modules`).
 
 Yang dipakai di Dockerfile contoh:
@@ -152,19 +151,17 @@ Hal yang perlu dijaga:
   proyek (`/tmp/gitlab-token-$CI_JOB_ID`), dihapus di `after_script`. Contohnya
   ada di header `gitlab-ci.example.yml`.
 
-## Port server siupdev (per 2026-11-18)
+## Alokasi port server
 
-Cek dulu dengan `sh cek-port.sh <port>`, lalu perbarui tabel. Satu port untuk satu
-layanan; layanan baru mulai dari 8085.
+Jika belum memakai Ingress controller dan masih menggunakan Service `LoadBalancer`
+dengan port tetap, cek port yang masih bebas dengan `sh cek-port.sh <port>`, lalu
+catat alokasi port di cluster Anda agar tidak bentrok. Satu port untuk satu layanan.
 
 | Port | Pemakai |
 |---:|---|
-| 3000 | ms-morgan-fe (k3s) |
-| 8080 / 8081 / 8082 | morgan-dev / morgan-staging / upereats-dev (k3s) |
-| 8083 / 8084 | ms-inspira-be / ms-inspira-fe (k3s) |
-| 5438, 6383, 5676, 15676 | Postgres, Redis, RabbitMQ inspira (Docker) |
-| 8025, 8027, 8028 | docker-proxy (proyek lain) |
-| 8004, 8005 | apache2 |
+| 8085 | contoh-app-dev (k3s) |
+| 8086 | contoh-app-staging (k3s) |
+| 8087 | contoh-app-prod (k3s) |
 
 ## Checklist production
 
@@ -197,10 +194,10 @@ metadata:
 spec:
   ingressClassName: nginx
   tls:
-    - hosts: [my-service.example.ac.id]
+    - hosts: [my-service.example.com]
       secretName: my-service-tls
   rules:
-    - host: my-service.example.ac.id
+    - host: my-service.example.com
       http:
         paths:
           - path: /
